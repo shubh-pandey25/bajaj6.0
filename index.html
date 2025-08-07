@@ -176,11 +176,11 @@
         // Process questions
         const questions = questionsText.split(",").map(q => q.trim()).filter(q => q);
 
-        const queryRes = await fetch("http://127.0.0.1:8000/api/v1/hackrx/run", {
+        const queryRes = await fetch("https://bajaj6-0.onrender.com/api/v1/hackrx/run", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "Authorization": "Bearer hackrx-secret-token",
+            "Authorization": "Bearer 5ff9fd28018aa5bf279e0a27ebbe6623bad1112437fd65d51ae08f213c47cbcf",
             "Accept": "application/json"
           },
           body: JSON.stringify({

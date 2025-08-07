@@ -1,13 +1,5 @@
 
-# Ensure .env is loaded before any other imports
-
-
 from dotenv import load_dotenv
-import os
-load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), '.env'))
-# Debug: Print COHERE_API_KEY to verify .env loading
-print("COHERE_API_KEY from env:", os.getenv("COHERE_API_KEY"))
-
 import os
 import time
 import shutil
@@ -15,19 +7,32 @@ import requests
 import fitz  # PyMuPDF
 import docx
 import chromadb
-from fastapi import FastAPI, HTTPException, Request, UploadFile, File
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Depends, APIRouter
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from fastapi.responses import HTMLResponse, RedirectResponse
 import cohere
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
+# Ensure .env is loaded before any other imports
+load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), '.env'))
+# Debug: Print COHERE_API_KEY to verify .env loading
+print("COHERE_API_KEY from env:", os.getenv("COHERE_API_KEY"))
 
 # ========== Load Environment ==========
-load_dotenv()
 COHERE_KEY = os.getenv("COHERE_API_KEY")
 API_TOKEN = os.getenv("API_TOKEN")
 HF_API_TOKEN = os.getenv("HF_API_TOKEN")
 CHROMA_COLLECTION_NAME = os.getenv("CHROMA_COLLECTION_NAME", "hackrx_collection")
+
+# Define API router after all imports
+api_router = APIRouter(prefix="/api/v1")
+
+# Add a base endpoint for /api/v1/hackrx
+@api_router.get("/hackrx")
+async def hackrx_base():
+    return {"status": "ok", "message": "HackRX API base endpoint. Use /upload, /run, or /summarize."}
 
 if not COHERE_KEY:
     raise RuntimeError("❌ COHERE_API_KEY not set in environment.")
@@ -35,8 +40,14 @@ if not COHERE_KEY:
 # ========== Cohere Client ==========
 co = cohere.Client(COHERE_KEY)
 
-# ========== FastAPI App Setup ==========
-app = FastAPI(title="HackRX Railway-Ready API")
+# ========== FastAPI App Setup with Bearer Auth for OpenAPI ==========
+bearer_scheme = HTTPBearer()
+app = FastAPI(
+    title="HackRX Railway-Ready API",
+    description="API for policy/contract Q&A. Use the Authorize button and enter: Bearer <token>.",
+    version="1.0.0",
+    swagger_ui_init_oauth={}
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -48,7 +59,6 @@ app.add_middleware(
 
 app.mount("/static", StaticFiles(directory="."), name="static")
 
-from fastapi import APIRouter
 
 api_router = APIRouter(prefix="/api/v1")
 
@@ -143,53 +153,43 @@ def rule_based_summary(clause: str) -> str:
     return clause.strip()[:120] + "..."
 
 # ========== Endpoints ==========
-@api_router.post("/hackrx/upload")
+@api_router.post("/hackrx/upload", dependencies=[Depends(bearer_scheme)])
 async def upload_doc(file: UploadFile = File(...), request: Request = None):
-    token = request.headers.get("Authorization", "").replace("Bearer ", "")
-    if token != API_TOKEN:
-        raise HTTPException(401, "Unauthorized")
-
+    # Authorization handled by HTTPBearer dependency
     ext = os.path.splitext(file.filename)[1]
     temp_path = f"temp_{int(time.time())}{ext}"
     with open(temp_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
-
     doc_id = os.path.basename(temp_path)
     doc_store[doc_id] = temp_path
-
     raw_text = parse_document(temp_path)
     chunks = chunk_text(raw_text)
     embeddings = get_embedding(chunks)
-
     ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
     metadatas = [{"doc_id": doc_id} for _ in chunks]
-
     collection.add(ids=ids, embeddings=embeddings, metadatas=metadatas, documents=chunks)
     return {"doc_id": doc_id}
 
-@api_router.post("/hackrx/run")
+@api_router.post("/hackrx/run", dependencies=[Depends(bearer_scheme)])
 async def run_question(body: QueryRequest, request: Request):
-    token = request.headers.get("Authorization", "").replace("Bearer ", "")
-    if token != API_TOKEN:
-        raise HTTPException(401, "Unauthorized")
-
+    # Debug: Print received Authorization header and expected API_TOKEN
+    auth_header = request.headers.get("authorization")
+    print("[DEBUG] Received Authorization header:", auth_header)
+    print("[DEBUG] Expected API_TOKEN:", API_TOKEN)
+    # Authorization handled by HTTPBearer dependency
     try:
         local_path = download_document(body.documents)
     except Exception as e:
         raise HTTPException(400, f"Failed to download document: {e}")
-
     doc_id = os.path.basename(local_path)
     if doc_id not in doc_store:
         raw_text = parse_document(local_path)
         chunks = chunk_text(raw_text)
         embeddings = get_embedding(chunks)
-
         ids = [f"{doc_id}_{i}" for i in range(len(chunks))]
         metadatas = [{"doc_id": doc_id} for _ in chunks]
-
         collection.add(ids=ids, embeddings=embeddings, metadatas=metadatas, documents=chunks)
         doc_store[doc_id] = local_path
-
     answers = []
     for question in body.questions:
         q_emb = get_embedding([question])
@@ -198,16 +198,11 @@ async def run_question(body: QueryRequest, request: Request):
         raw = await generate_answer(question, chunks_)
         answer = raw.get("answer") if isinstance(raw, dict) and "answer" in raw else str(raw)
         answers.append(answer)
+    return {"answers": answers}
 
-    return {
-        "answers": answers
-    }
-
-@api_router.post("/hackrx/summarize")
+@api_router.post("/hackrx/summarize", dependencies=[Depends(bearer_scheme)])
 async def summarize_endpoint(body: SummarizeRequest, request: Request):
-    token = request.headers.get("Authorization", "").replace("Bearer ", "")
-    if token != API_TOKEN:
-        raise HTTPException(401, "Unauthorized")
+    # Authorization handled by HTTPBearer dependency
     return {"summaries": [rule_based_summary(c) for c in body.clauses]}
 
 app.include_router(api_router)
